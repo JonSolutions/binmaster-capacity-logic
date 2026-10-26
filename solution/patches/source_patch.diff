@@ -1,0 +1,189 @@
+diff --git a/backend/server.js b/backend/server.js
+index 85b510b..1a4d376 100644
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -32,7 +32,7 @@ app.put('/api/bins/:id/rename', (req, res) => {
+ });
+ 
+ app.delete('/api/bins/:id', (req, res) => {
+-  const id = req.params.id;
++  const id = Number(req.params.id);
+   const result = store.archiveBin(id);
+   if (result.error) {
+     return res.status(404).json({ error: result.error });
+diff --git a/backend/store.js b/backend/store.js
+index f1b691b..2613ad7 100644
+--- a/backend/store.js
++++ b/backend/store.js
+@@ -32,8 +32,8 @@ function computeBillableWeight(totalWeightKg) {
+  */
+ function enrichBin(bin) {
+   const activeItems = bin.items.filter((i) => !i.removed);
+-  const currentWeight = bin.items.reduce((sum, item) => sum + item.weightKg, 0);
+-  const billableWeight = activeItems.reduce((sum, item) => sum + computeBillableWeight(item.weightKg), 0);
++  const currentWeight = activeItems.reduce((sum, item) => sum + item.weightKg, 0);
++  const billableWeight = computeBillableWeight(currentWeight);
+   const expectedFee = Math.round(bin.feePerKg * billableWeight * 100) / 100;
+   return {
+     ...bin,
+@@ -43,17 +43,21 @@ function enrichBin(bin) {
+   };
+ }
+ 
++/**
++ * Preview the storage fee a bin would carry if a hypothetical item of
++ * the given weight were added to its current active load, without
++ * actually adding it. Uses the same billable-weight calculation as the
++ * live fee shown on the bin itself.
++ */
+ function previewFeeWithAdditionalWeight(binId, additionalKg) {
+   const bin = findBin(binId);
+   if (!bin) {
+     return { error: `no bin with id ${binId}`, notFound: true };
+   }
+-  const activeItems = bin.items.filter((i) => !i.removed);
+-  const currentWeight = activeItems.reduce((sum, item) => sum + item.weightKg, 0);
++  const currentWeight = bin.items.filter((i) => !i.removed).reduce((sum, item) => sum + item.weightKg, 0);
+   const projectedWeight = currentWeight + additionalKg;
+-  const existingBillable = activeItems.reduce((sum, item) => sum + computeBillableWeight(item.weightKg), 0);
+-  const projectedBillable = existingBillable + computeBillableWeight(additionalKg);
+-  const projectedFee = Math.round(bin.feePerKg * projectedBillable * 100) / 100;
++  const billableWeight = computeBillableWeight(projectedWeight);
++  const projectedFee = Math.round(bin.feePerKg * billableWeight * 100) / 100;
+   return { currentWeight, projectedWeight, projectedFee };
+ }
+ 
+@@ -72,6 +76,9 @@ function createBin({ zone, maxWeightKg, feePerKg }) {
+   if (!trimmedZone || !Number.isFinite(numMax) || numMax <= 0 || !Number.isFinite(numFee) || numFee < 0) {
+     return { error: 'a zone name, a positive capacity, and a non-negative fee are required' };
+   }
++  if (isZoneTakenByAnotherActiveBin(trimmedZone, null)) {
++    return { error: 'a bin with this zone name already exists' };
++  }
+   const newBin = {
+     id: nextBinId++,
+     zone: trimmedZone,
+@@ -94,6 +101,9 @@ function renameBin(id, newZone) {
+   if (!trimmed) {
+     return { error: 'a zone name is required' };
+   }
++  if (isZoneTakenByAnotherActiveBin(trimmed, id)) {
++    return { error: 'a bin with this zone name already exists' };
++  }
+   bin.zone = trimmed;
+   return { bin: enrichBin(bin) };
+ }
+@@ -120,6 +130,12 @@ function restoreBin(id) {
+   if (!bin) {
+     return { error: `no bin with id ${id}`, notFound: true };
+   }
++  if (bin.mergedInto !== null) {
++    return { error: 'a bin that was merged into another bin cannot be restored on its own' };
++  }
++  if (isZoneTakenByAnotherActiveBin(bin.zone, id)) {
++    return { error: 'a bin with this zone name already exists among active bins' };
++  }
+   bin.archived = false;
+   return { bin: enrichBin(bin) };
+ }
+@@ -139,7 +155,10 @@ function addItem(binId, { name, weightKg }) {
+     .filter((i) => !i.removed)
+     .reduce((sum, i) => sum + i.weightKg, 0);
+ 
+-  if (currentLoad + numWeight >= bin.maxWeightKg) {
++  // An item that brings the bin's load up to exactly its capacity must
++  // be accepted -- only an item that would exceed capacity should be
++  // rejected.
++  if (currentLoad + numWeight > bin.maxWeightKg) {
+     return { error: 'exceeds maximum bin weight capacity' };
+   }
+ 
+@@ -177,6 +196,29 @@ function mergeBins(sourceId, targetId) {
+   if (source.id === target.id) {
+     return { error: 'cannot merge a bin into itself' };
+   }
++  // Merging is an operation on two currently active bins -- a bin that
++  // is already archived (whether by a plain delete or by having been
++  // merged away itself) has no active inventory of its own left to
++  // meaningfully combine, and a target that is archived isn't a real,
++  // in-use bin an item could actually be placed into.
++  if (source.archived) {
++    return { error: 'the source bin is already archived and cannot be merged' };
++  }
++  if (target.archived) {
++    return { error: 'the target bin is archived and cannot receive a merge' };
++  }
++
++  const sourceActive = source.items.filter((i) => !i.removed);
++  const targetActive = target.items.filter((i) => !i.removed);
++  const sourceWeight = sourceActive.reduce((sum, i) => sum + i.weightKg, 0);
++  const targetWeight = targetActive.reduce((sum, i) => sum + i.weightKg, 0);
++
++  // Moving every active item from the source onto the target must not
++  // push the target's combined weight past its own capacity -- merging
++  // two bins doesn't expand either bin's actual physical capacity.
++  if (targetWeight + sourceWeight > target.maxWeightKg) {
++    return { error: 'merging would exceed the target bin maximum weight capacity' };
++  }
+ 
+   target.items = target.items.concat(source.items);
+   source.items = [];
+diff --git a/frontend/src/App.css b/frontend/src/App.css
+index 95aab2f..fa6bb53 100644
+--- a/frontend/src/App.css
++++ b/frontend/src/App.css
+@@ -68,11 +68,9 @@ body {
+ }
+ 
+ .item-name {
+-  max-width: 140px;
+-  white-space: nowrap;
+-  overflow: hidden;
+-  text-overflow: ellipsis;
+   font-weight: 600;
++  overflow-wrap: break-word;
++  white-space: normal;
+ }
+ 
+ .item-details {
+diff --git a/frontend/src/App.js b/frontend/src/App.js
+index 855bf4e..1f0f2a7 100644
+--- a/frontend/src/App.js
++++ b/frontend/src/App.js
+@@ -1,16 +1,23 @@
+-import React, { useCallback, useEffect, useState } from 'react';
++import React, { useCallback, useEffect, useRef, useState } from 'react';
+ import * as api from './api';
+ import './App.css';
+ 
+ function BinCard({ bin, itemForm, onFormChange, onDeleteBin, onRenameBin, onMergeBin, allBins, onAddItem, onRemoveItem, onPreviewFee }) {
++  const isAddingRef = useRef(false);
+   const [renameValue, setRenameValue] = useState(bin.zone);
+   const [mergeTarget, setMergeTarget] = useState('');
+   const [previewText, setPreviewText] = useState('');
+ 
+   async function handleAddSubmit(e) {
+     e.preventDefault();
+-    await onAddItem(bin.id);
+-    setPreviewText('');
++    if (isAddingRef.current) return;
++    isAddingRef.current = true;
++    try {
++      await onAddItem(bin.id);
++      setPreviewText('');
++    } finally {
++      isAddingRef.current = false;
++    }
+   }
+ 
+   async function handlePreview() {
+@@ -239,6 +246,9 @@ export default function App() {
+     setError('');
+     try {
+       await api.removeItem(binId, itemId);
++      // Removing an item changes both the bin's active weight and the
++      // fee estimate, so the whole bin list is refreshed after it.
++      await fetchBins();
+     } catch (err) {
+       setError(err.message);
+     }

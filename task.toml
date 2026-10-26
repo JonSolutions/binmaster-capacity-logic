@@ -1,0 +1,44 @@
+schema_version = "1.1"
+
+[task]
+name = "binmaster/capacity-logic-defects"
+description = "BinMaster is a warehouse bin management tool built around per-bin weight capacity and a tiered storage fee, where the first several kilograms of a bins total active weight carry no charge and only the remainder is billed at the bins rate. A fee-preview feature lets staff check what a bins storage fee would become before actually loading a new item. Floor staff track what is loaded into each bin and how much it costs to store, and a cluster of real complaints exposed how far the underlying logic had drifted from what the product is meant to do: the free allowance is applied separately to each item instead of to the bins total weight, in both the live fee shown on a bin and the fee-preview estimate, so several small items can each fall entirely within their own allowance and the true combined fee ends up badly undercounted in both places. An item that brings a bin exactly to its weight capacity is rejected as if it exceeded that capacity, a removed item keeps counting toward a bins active weight instead of being excluded once removed, removing an item through the UI does not refresh the load display until the page is manually reloaded even though the removal succeeds on the backend, deleting a bin silently does nothing because the route compares a string ID against a numeric one, rapidly double-clicking a load button logs the same item twice, a long item description gets truncated with an ellipsis instead of wrapping onto a new line, and the bin-rename feature allows a bin to be created or renamed to a zone name that another bin already has, with no uniqueness check on any of those actions. Bin deletion is a soft archive rather than a hard delete, with a matching restore action, and restoring an archived bin does not check whether an active bin has since taken its zone name. A bin-merge feature is meant to move one bins inventory onto another and archive the source, but it does not check whether the combined weight would exceed the target bins capacity, a bin that was merged into another bin can still be restored independently afterward, and the merge operation does not verify that either the source or the target bin is currently active, allowing a merge into an already-archived bin or a second merge of a bin that has already been merged away."
+
+
+
+authors = [{ name = "Morgan Ellis" }]
+keywords = ["react", "express", "warehouse", "full-stack", "boundary-condition", "floating-point", "layout", "race-condition"]
+
+[metadata]
+category = "bug-fix"
+task_family = "full-stack-defect-bundle"
+source_repo = "binmaster"
+base_commit = "13d979b9959aae7f7a23f1cfb58d991ecc181983"
+fail_to_pass_count = 15
+pass_to_pass_count = 3
+skipped_meta_files = []
+
+[verifier]
+timeout_sec = 600.0
+user = "root"
+
+[verifier.env]
+
+[agent]
+timeout_sec = 1800.0
+user = "root"
+
+[solution]
+
+[solution.env]
+
+[environment]
+build_timeout_sec = 1200.0
+cpus = 2
+memory_mb = 4096
+storage_mb = 10240
+gpus = 0
+gpu_types = []
+allow_internet = true
+
+[environment.env]
